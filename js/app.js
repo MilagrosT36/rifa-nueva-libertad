@@ -1,5 +1,5 @@
 const TOTAL_TICKETS = 1618;
-const STORAGE_KEY = 'rifa_nueva_libertad_vestuario_2027_v1';
+const STORAGE_KEY = 'rifa_nueva_libertad_live_v1';
 
 const DEFAULT_PRIZES = [
   '1. Televisor',
@@ -71,7 +71,7 @@ const PRESET_RANGES = [
 
   // Adicionales
   { start: 1001, end: 1060, name: 'FABRIZZIO CHULLI' },
-  { start: 1061, end: 1130, name: 'YANKO' }, // Ajustado de 1061 al 1030
+  { start: 1061, end: 1130, name: 'YANKO' },
   { start: 1131, end: 1230, name: 'VALERIA' },
   { start: 1231, end: 1290, name: 'MOISES' },
   { start: 1291, end: 1335, name: 'VALERIA' },
@@ -85,256 +85,128 @@ const PRESET_RANGES = [
   { start: 1601, end: 1618, name: 'MOISES' }
 ];
 
-let selectedNum = null;
-let drawTempEliminated = [];
-let state = loadState();
-
-function applyPresetTickets(ticketsObj, manualEdits = {}) {
+function buildTicketsMap() {
+  const map = {};
   PRESET_RANGES.forEach(item => {
     if (Array.isArray(item.tickets)) {
       item.tickets.forEach(num => {
-        if (!ticketsObj[num] && !manualEdits[num]) {
-          ticketsObj[num] = { name: item.name, phone: '' };
-        }
+        if (num >= 1 && num <= TOTAL_TICKETS) map[num] = item.name;
       });
     } else {
       for (let i = item.start; i <= item.end; i++) {
-        if (!ticketsObj[i] && !manualEdits[i]) {
-          ticketsObj[i] = { name: item.name, phone: '' };
-        }
+        if (i >= 1 && i <= TOTAL_TICKETS) map[i] = item.name;
       }
     }
   });
+  return map;
 }
 
-function loadState() {
-  const fallback = {
-    tickets: {},
-    manualReleased: {},
-    excluded: [],
-    winners: [],
-    prizes: [...DEFAULT_PRIZES],
-    currentPrizeIndex: 0
-  };
-  applyPresetTickets(fallback.tickets, fallback.manualReleased);
+const TICKETS = buildTicketsMap();
 
+function loadDrawState() {
+  const fresh = {
+    excluded: [],
+    rounds: DEFAULT_PRIZES.map(() => ({ discarded: [], winner: null }))
+  };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
+    if (!raw) return fresh;
     const parsed = JSON.parse(raw);
-    const merged = {
-      tickets: parsed.tickets || {},
-      manualReleased: parsed.manualReleased || {},
+    return {
       excluded: Array.isArray(parsed.excluded) ? parsed.excluded : [],
-      winners: Array.isArray(parsed.winners) ? parsed.winners : [],
-      prizes: Array.isArray(parsed.prizes) && parsed.prizes.length ? parsed.prizes : [...DEFAULT_PRIZES],
-      currentPrizeIndex: Number.isInteger(parsed.currentPrizeIndex) ? parsed.currentPrizeIndex : 0
+      rounds: Array.isArray(parsed.rounds) && parsed.rounds.length === DEFAULT_PRIZES.length
+        ? parsed.rounds
+        : fresh.rounds
     };
-    applyPresetTickets(merged.tickets, merged.manualReleased);
-    return merged;
   } catch {
-    return fallback;
+    return fresh;
   }
 }
 
-function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-}
+let drawState = loadDrawState();
 
-function getBlockedNumbers() {
-  const winnerNums = state.winners.map(w => w.number);
-  return new Set([...state.excluded, ...winnerNums, ...drawTempEliminated]);
+function saveDrawState() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(drawState));
 }
 
 function getEligiblePool() {
-  const blocked = getBlockedNumbers();
-  const pool = [];
-  for (let i = 1; i <= TOTAL_TICKETS; i++) {
-    if (state.tickets[i] && state.tickets[i].name && !blocked.has(i)) {
-      pool.push(i);
-    }
-  }
-  return pool;
+  const blocked = new Set(drawState.excluded);
+  return Object.keys(TICKETS)
+    .map(Number)
+    .filter(num => !blocked.has(num));
 }
 
-function selectTicket(num) {
-  selectedNum = num;
-  const startEl = document.getElementById('range-start');
-  const endEl = document.getElementById('range-end');
-  const nameEl = document.getElementById('buyer-name');
-  const phoneEl = document.getElementById('buyer-phone');
-
-  if (startEl) startEl.value = num;
-  if (endEl) endEl.value = num;
-  if (nameEl) nameEl.value = state.tickets[num]?.name || '';
-  if (phoneEl) phoneEl.value = state.tickets[num]?.phone || '';
-  if (nameEl) nameEl.focus();
-}
-
-function saveTicketRange() {
-  const start = parseInt(document.getElementById('range-start')?.value, 10);
-  const endRaw = parseInt(document.getElementById('range-end')?.value, 10);
-  const end = Number.isNaN(endRaw) ? start : endRaw;
-  const name = (document.getElementById('buyer-name')?.value || '').trim();
-  const phone = (document.getElementById('buyer-phone')?.value || '').trim();
-
-  if (Number.isNaN(start) || start < 1 || start > TOTAL_TICKETS || end < 1 || end > TOTAL_TICKETS) {
-    return alert(`Ingresa un rango válido entre 1 y ${TOTAL_TICKETS}.`);
-  }
-  if (!name) return alert('Ingresa el nombre del dueño o participante.');
-
-  const from = Math.min(start, end);
-  const to = Math.max(start, end);
-
-  for (let i = from; i <= to; i++) {
-    state.tickets[i] = { name, phone };
-    delete state.manualReleased[i];
-  }
-
-  saveState();
-  renderAll();
-}
-
-function releaseTicketRange() {
-  const start = parseInt(document.getElementById('range-start')?.value, 10);
-  const endRaw = parseInt(document.getElementById('range-end')?.value, 10);
-  const end = Number.isNaN(endRaw) ? start : endRaw;
-
-  if (Number.isNaN(start) || start < 1 || start > TOTAL_TICKETS || end < 1 || end > TOTAL_TICKETS) {
-    return alert(`Ingresa un rango válido entre 1 y ${TOTAL_TICKETS}.`);
-  }
-
-  const from = Math.min(start, end);
-  const to = Math.max(start, end);
-
-  for (let i = from; i <= to; i++) {
-    delete state.tickets[i];
-    state.manualReleased[i] = true;
-    state.excluded = state.excluded.filter(n => n !== i);
-  }
-
-  const nameEl = document.getElementById('buyer-name');
-  const phoneEl = document.getElementById('buyer-phone');
-  if (nameEl) nameEl.value = '';
-  if (phoneEl) phoneEl.value = '';
-
-  saveState();
-  renderAll();
-}
-
-function drawNextAttempt() {
-  if (state.winners.length >= state.prizes.length) {
-    return alert('Ya se sortearon los 10 premios.');
-  }
+function startPrizeDraw(prizeIndex) {
+  const round = drawState.rounds[prizeIndex];
+  if (round.winner) return;
 
   const pool = getEligiblePool();
   if (pool.length === 0) {
-    return alert('No quedan boletos disponibles para sortear.');
+    alert('No quedan boletos disponibles para sortear.');
+    return;
   }
 
-  const idx = Math.floor(Math.random() * pool.length);
-  const picked = pool[idx];
-  const attemptNumber = drawTempEliminated.length + 1;
+  const picked = pool[Math.floor(Math.random() * pool.length)];
+  const owner = TICKETS[picked];
+  const attempt = round.discarded.length + 1;
+  const statusEl = document.getElementById('live-status');
 
-  const displayEl = document.getElementById('draw-display');
-  const statusEl = document.getElementById('draw-status');
-  const owner = state.tickets[picked]?.name || 'Sin nombre';
+  drawState.excluded.push(picked);
 
-  if (attemptNumber < 3) {
-    drawTempEliminated.push(picked);
-    state.excluded.push(picked);
-    if (displayEl) displayEl.textContent = `#${picked} (Eliminado ${attemptNumber}/2)`;
-    if (statusEl) statusEl.textContent = `Intento ${attemptNumber}: #${picked} (${owner}) eliminado. Falta ${3 - attemptNumber} para ganador.`;
+  if (attempt < 3) {
+    round.discarded.push({ number: picked, owner });
+    statusEl.textContent = `${DEFAULT_PRIZES[prizeIndex]} — Extracción ${attempt}/3 descartada: #${picked} (${owner}).`;
   } else {
-    const prizeName = state.prizes[state.currentPrizeIndex] || `Premio ${state.winners.length + 1}`;
-    state.winners.push({
-      prize: prizeName,
-      number: picked,
-      name: owner,
-      eliminatedInRound: [...drawTempEliminated]
-    });
-    state.currentPrizeIndex = Math.min(state.currentPrizeIndex + 1, state.prizes.length - 1);
-    drawTempEliminated = [];
-
-    if (displayEl) displayEl.textContent = `GANADOR #${picked}`;
-    if (statusEl) statusEl.textContent = `${prizeName}: #${picked} — ${owner}`;
+    round.winner = { number: picked, owner };
+    statusEl.textContent = `¡GANADOR de ${DEFAULT_PRIZES[prizeIndex]}! Boleto #${picked} — ${owner}.`;
   }
 
-  saveState();
-  renderAll();
+  saveDrawState();
+  render();
 }
 
-function resetRaffleDraw() {
-  if (!confirm('¿Reiniciar sorteos y ganadores (manteniendo los boletos asignados)?')) return;
-  drawTempEliminated = [];
-  state.excluded = [];
-  state.winners = [];
-  state.currentPrizeIndex = 0;
-  saveState();
-  renderAll();
+function resetDrawOnly() {
+  if (!confirm('¿Reiniciar todos los sorteos y ganadores?')) return;
+  localStorage.removeItem(STORAGE_KEY);
+  drawState = loadDrawState();
+  document.getElementById('live-status').textContent = 'Sorteo reiniciado. Listo para empezar.';
+  render();
 }
 
-function renderGrid() {
-  const grid = document.getElementById('tickets-grid');
-  if (!grid) return;
+function render() {
+  const grid = document.getElementById('prizes-grid');
+  const badge = document.getElementById('pool-badge');
+  const pool = getEligiblePool();
+  badge.textContent = `En juego: ${pool.length}`;
 
-  const filter = (document.getElementById('search-input')?.value || '').trim().toLowerCase();
-  const winnerSet = new Set(state.winners.map(w => w.number));
-  const excludedSet = new Set(state.excluded);
+  grid.innerHTML = DEFAULT_PRIZES.map((prize, idx) => {
+    const round = drawState.rounds[idx];
+    const discardedHtml = round.discarded.length
+      ? `<p class="discarded">Descartados: ${round.discarded.map(d => `#${d.number} (${d.owner})`).join(', ')}</p>`
+      : `<p class="discarded">Descartados: ninguno</p>`;
 
-  const frag = document.createDocumentFragment();
-  for (let i = 1; i <= TOTAL_TICKETS; i++) {
-    const ticket = state.tickets[i];
-    const label = ticket ? `${i} ${ticket.name}` : `${i} libre`;
-    if (filter && !label.toLowerCase().includes(filter)) continue;
+    const winnerHtml = round.winner
+      ? `<div class="winner-box">Ganador: <strong>#${round.winner.number}</strong> — ${round.winner.owner}</div>`
+      : `<div class="winner-box pending">Extracciones: ${round.discarded.length}/3</div>`;
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ticket-btn';
-    if (winnerSet.has(i)) btn.classList.add('winner');
-    else if (excludedSet.has(i)) btn.classList.add('excluded');
-    else if (ticket) btn.classList.add('taken');
-    if (selectedNum === i) btn.classList.add('selected');
+    const btnLabel = round.winner
+      ? 'Sorteado'
+      : round.discarded.length === 0
+        ? 'Iniciar rifa'
+        : `Siguiente extracción (${round.discarded.length + 1}/3)`;
 
-    btn.textContent = i;
-    btn.title = ticket ? `#${i} — ${ticket.name}` : `#${i} — Disponible`;
-    btn.onclick = () => selectTicket(i);
-    frag.appendChild(btn);
-  }
-
-  grid.innerHTML = '';
-  grid.appendChild(frag);
+    return `
+      <article class="prize-card ${round.winner ? 'is-done' : ''}">
+        <h3>${prize}</h3>
+        ${winnerHtml}
+        ${discardedHtml}
+        <button type="button" class="btn-primary" ${round.winner ? 'disabled' : ''} onclick="startPrizeDraw(${idx})">
+          ${btnLabel}
+        </button>
+      </article>
+    `;
+  }).join('');
 }
 
-function renderSummary() {
-  const assignedCount = Object.values(state.tickets).filter(t => t && t.name).length;
-  const statsEl = document.getElementById('stats-summary');
-  if (statsEl) {
-    statsEl.textContent = `Asignados: ${assignedCount} / ${TOTAL_TICKETS} | Excluidos: ${state.excluded.length} | Ganadores: ${state.winners.length}/${state.prizes.length}`;
-  }
-
-  const prizeEl = document.getElementById('current-prize');
-  if (prizeEl) {
-    prizeEl.textContent = state.winners.length >= state.prizes.length
-      ? 'Sorteo completado'
-      : state.prizes[state.currentPrizeIndex];
-  }
-
-  const winnersList = document.getElementById('winners-list');
-  if (winnersList) {
-    winnersList.innerHTML = state.winners
-      .map(w => `<li><strong>${w.prize}:</strong> #${w.number} — ${w.name}</li>`)
-      .join('');
-  }
-}
-
-function renderAll() {
-  renderSummary();
-  renderGrid();
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  const searchInput = document.getElementById('search-input');
-  if (searchInput) searchInput.addEventListener('input', renderGrid);
-  renderAll();
-});
+document.getElementById('reset-draw-btn').addEventListener('click', resetDrawOnly);
+render();
