@@ -1,17 +1,17 @@
 const TOTAL_TICKETS = 1618;
-const STORAGE_KEY = 'rifa_nueva_libertad_live_v1';
+const STORAGE_KEY = 'rifa_nueva_libertad_live_v3';
 
-const DEFAULT_PRIZES = [
-  '1. Televisor',
-  '2. Refrigeradora',
-  '3. Tablet',
-  '4. Premio 4',
-  '5. Premio 5',
-  '6. Premio 6',
-  '7. Premio 7',
-  '8. Premio 8',
-  '9. Premio 9',
-  '10. Premio 10'
+const PRIZES = [
+  { name: 'Televisor', img: 'assets/prizes/televisor.png' },
+  { name: 'Frigobar', img: 'assets/prizes/frigobar.png' },
+  { name: 'Tablet', img: 'assets/prizes/tablet.png' },
+  { name: 'Parlante', img: 'assets/prizes/parlante.png' },
+  { name: 'Bicicleta', img: 'assets/prizes/bicicleta.png' },
+  { name: 'Saco de Arroz 50 kg', img: 'assets/prizes/arroz.png' },
+  { name: 'Saco de Azúcar 50 kg', img: 'assets/prizes/azucar.png' },
+  { name: 'Tabla de Leche', img: 'assets/prizes/leche.png' },
+  { name: 'Whisky Black', img: 'assets/prizes/whisky.png' },
+  { name: 'Premio Sorpresa', img: 'assets/prizes/sorpresa.png' }
 ];
 
 const PRESET_RANGES = [
@@ -106,7 +106,7 @@ const TICKETS = buildTicketsMap();
 function loadDrawState() {
   const fresh = {
     excluded: [],
-    rounds: DEFAULT_PRIZES.map(() => ({ discarded: [], winner: null }))
+    rounds: PRIZES.map(() => ({ discarded: [], winner: null }))
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -114,7 +114,7 @@ function loadDrawState() {
     const parsed = JSON.parse(raw);
     return {
       excluded: Array.isArray(parsed.excluded) ? parsed.excluded : [],
-      rounds: Array.isArray(parsed.rounds) && parsed.rounds.length === DEFAULT_PRIZES.length
+      rounds: Array.isArray(parsed.rounds) && parsed.rounds.length === PRIZES.length
         ? parsed.rounds
         : fresh.rounds
     };
@@ -124,6 +124,9 @@ function loadDrawState() {
 }
 
 let drawState = loadDrawState();
+let activePrizeIndex = null;
+let isSpinning = false;
+let spinTimer = null;
 
 function saveDrawState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(drawState));
@@ -136,8 +139,146 @@ function getEligiblePool() {
     .filter(num => !blocked.has(num));
 }
 
-function startPrizeDraw(prizeIndex) {
-  const round = drawState.rounds[prizeIndex];
+function formatEntry(entry) {
+  return entry ? `#${entry.number} — ${entry.owner}` : '—';
+}
+
+function renderGrid() {
+  const grid = document.getElementById('prizes-grid');
+
+  grid.innerHTML = PRIZES.map((prize, idx) => {
+    const round = drawState.rounds[idx];
+    const btnText = round.winner
+      ? 'Ver resultados'
+      : round.discarded.length > 0
+        ? `Continuar (${round.discarded.length}/3)`
+        : 'Sortear';
+
+    return `
+      <article class="prize-card ${round.winner ? 'is-done' : ''}" data-prize-idx="${idx}">
+        <div class="prize-img-wrap" style="display:none">
+          <img
+            src="${prize.img}"
+            alt="${prize.name}"
+            loading="eager"
+            decoding="async"
+            onload="this.closest('.prize-img-wrap').style.display='flex'"
+            onerror="this.closest('.prize-img-wrap').style.display='none'"
+          >
+        </div>
+        <h3>${prize.name}</h3>
+        <button type="button" class="btn-primary card-sortear-btn" onclick="openPrizeModal(${idx})">
+          ${btnText}
+        </button>
+      </article>
+    `;
+  }).join('');
+}
+
+function updateCardState(idx) {
+  const card = document.querySelector(`.prize-card[data-prize-idx="${idx}"]`);
+  if (!card) return;
+  const round = drawState.rounds[idx];
+  const btn = card.querySelector('.card-sortear-btn');
+
+  card.classList.toggle('is-done', Boolean(round.winner));
+  if (btn) {
+    btn.textContent = round.winner
+      ? 'Ver resultados'
+      : round.discarded.length > 0
+        ? `Continuar (${round.discarded.length}/3)`
+        : 'Sortear';
+  }
+}
+
+function setModalPrizeImage(prize) {
+  const imgEl = document.getElementById('modal-prize-img');
+  if (!imgEl) return;
+
+  if (imgEl.dataset.loadedSrc === prize.img && imgEl.complete && imgEl.naturalWidth > 0) {
+    imgEl.style.display = 'block';
+    return;
+  }
+
+  imgEl.style.display = 'none';
+  imgEl.onload = () => {
+    imgEl.dataset.loadedSrc = prize.img;
+    imgEl.style.display = 'block';
+  };
+  imgEl.onerror = () => {
+    delete imgEl.dataset.loadedSrc;
+    imgEl.style.display = 'none';
+  };
+  imgEl.alt = prize.name;
+  imgEl.src = prize.img;
+}
+
+function updateModalUI() {
+  if (activePrizeIndex === null) return;
+  const prize = PRIZES[activePrizeIndex];
+  const round = drawState.rounds[activePrizeIndex];
+
+  setModalPrizeImage(prize);
+
+  document.getElementById('modal-prize-title').textContent = prize.name;
+  document.getElementById('modal-disc-1').textContent = formatEntry(round.discarded[0]);
+  document.getElementById('modal-disc-2').textContent = formatEntry(round.discarded[1]);
+  document.getElementById('modal-winner').textContent = formatEntry(round.winner);
+
+  const stepEl = document.getElementById('modal-step-text');
+  const spinBtn = document.getElementById('spin-btn');
+  const boxEl = document.getElementById('roulette-box');
+  const numEl = document.getElementById('roulette-num');
+  const ownerEl = document.getElementById('roulette-owner');
+
+  boxEl.classList.remove('spinning', 'is-discarded', 'is-winner');
+
+  if (round.winner) {
+    stepEl.textContent = 'Resultado final';
+    numEl.textContent = `#${round.winner.number}`;
+    ownerEl.textContent = round.winner.owner;
+    boxEl.classList.add('is-winner');
+    spinBtn.textContent = 'Completado';
+    spinBtn.disabled = true;
+  } else {
+    const nextAttempt = round.discarded.length + 1;
+    stepEl.textContent = `Extracción ${nextAttempt} de 3`;
+    spinBtn.textContent = nextAttempt < 3
+      ? `Girar (${nextAttempt}/3)`
+      : 'Girar (3/3)';
+    spinBtn.disabled = isSpinning;
+
+    if (!isSpinning && round.discarded.length > 0) {
+      const last = round.discarded[round.discarded.length - 1];
+      numEl.textContent = `#${last.number}`;
+      ownerEl.textContent = last.owner;
+      boxEl.classList.add('is-discarded');
+    } else if (!isSpinning) {
+      numEl.textContent = '---';
+      ownerEl.textContent = 'Presiona para girar';
+    }
+  }
+}
+
+function openPrizeModal(idx) {
+  if (isSpinning) return;
+  activePrizeIndex = idx;
+  updateModalUI();
+  document.getElementById('draw-modal').classList.remove('hidden');
+}
+
+function closePrizeModal() {
+  if (isSpinning) return;
+  const closedIdx = activePrizeIndex;
+  activePrizeIndex = null;
+  document.getElementById('draw-modal').classList.add('hidden');
+  if (closedIdx !== null) updateCardState(closedIdx);
+}
+
+function spinActivePrize() {
+  if (isSpinning || activePrizeIndex === null) return;
+  const prizeIdx = activePrizeIndex;
+  const round = drawState.rounds[prizeIdx];
   if (round.winner) return;
 
   const pool = getEligiblePool();
@@ -146,67 +287,92 @@ function startPrizeDraw(prizeIndex) {
     return;
   }
 
+  isSpinning = true;
   const picked = pool[Math.floor(Math.random() * pool.length)];
   const owner = TICKETS[picked];
   const attempt = round.discarded.length + 1;
-  const statusEl = document.getElementById('live-status');
 
-  drawState.excluded.push(picked);
+  const boxEl = document.getElementById('roulette-box');
+  const numEl = document.getElementById('roulette-num');
+  const ownerEl = document.getElementById('roulette-owner');
+  const spinBtn = document.getElementById('spin-btn');
 
-  if (attempt < 3) {
-    round.discarded.push({ number: picked, owner });
-    statusEl.textContent = `${DEFAULT_PRIZES[prizeIndex]} — Extracción ${attempt}/3 descartada: #${picked} (${owner}).`;
-  } else {
-    round.winner = { number: picked, owner };
-    statusEl.textContent = `¡GANADOR de ${DEFAULT_PRIZES[prizeIndex]}! Boleto #${picked} — ${owner}.`;
-  }
+  spinBtn.disabled = true;
+  boxEl.classList.remove('is-discarded', 'is-winner');
+  boxEl.classList.add('spinning');
 
-  saveDrawState();
-  render();
+  let ticks = 0;
+  const totalTicks = 40;
+  clearInterval(spinTimer);
+  spinTimer = setInterval(() => {
+    const tempNum = pool[Math.floor(Math.random() * pool.length)];
+    numEl.textContent = `#${tempNum}`;
+    ownerEl.textContent = TICKETS[tempNum];
+    ticks++;
+
+    if (ticks >= totalTicks) {
+      clearInterval(spinTimer);
+      spinTimer = null;
+      boxEl.classList.remove('spinning');
+      drawState.excluded.push(picked);
+
+      if (attempt < 3) {
+        round.discarded.push({ number: picked, owner });
+      } else {
+        round.winner = { number: picked, owner };
+      }
+
+      saveDrawState();
+      isSpinning = false;
+      updateModalUI();
+      updateCardState(prizeIdx);
+    }
+  }, 60);
+}
+
+function openWinnersModal() {
+  const body = document.getElementById('winners-list-body');
+  body.innerHTML = PRIZES.map((prize, idx) => {
+    const round = drawState.rounds[idx];
+    const winnerText = round.winner
+      ? `#${round.winner.number} — ${round.winner.owner}`
+      : 'Pendiente';
+
+    return `
+      <div class="winner-row ${round.winner ? 'has-winner' : ''}">
+        <span class="winner-prize">${prize.name}</span>
+        <span class="winner-ticket">${winnerText}</span>
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('winners-modal').classList.remove('hidden');
+}
+
+function closeWinnersModal() {
+  document.getElementById('winners-modal').classList.add('hidden');
 }
 
 function resetDrawOnly() {
+  if (isSpinning) return;
   if (!confirm('¿Reiniciar todos los sorteos y ganadores?')) return;
   localStorage.removeItem(STORAGE_KEY);
   drawState = loadDrawState();
-  document.getElementById('live-status').textContent = 'Sorteo reiniciado. Listo para empezar.';
-  render();
+  renderGrid();
 }
 
-function render() {
-  const grid = document.getElementById('prizes-grid');
-  const badge = document.getElementById('pool-badge');
-  const pool = getEligiblePool();
-  badge.textContent = `En juego: ${pool.length}`;
-
-  grid.innerHTML = DEFAULT_PRIZES.map((prize, idx) => {
-    const round = drawState.rounds[idx];
-    const discardedHtml = round.discarded.length
-      ? `<p class="discarded">Descartados: ${round.discarded.map(d => `#${d.number} (${d.owner})`).join(', ')}</p>`
-      : `<p class="discarded">Descartados: ninguno</p>`;
-
-    const winnerHtml = round.winner
-      ? `<div class="winner-box">Ganador: <strong>#${round.winner.number}</strong> — ${round.winner.owner}</div>`
-      : `<div class="winner-box pending">Extracciones: ${round.discarded.length}/3</div>`;
-
-    const btnLabel = round.winner
-      ? 'Sorteado'
-      : round.discarded.length === 0
-        ? 'Iniciar rifa'
-        : `Siguiente extracción (${round.discarded.length + 1}/3)`;
-
-    return `
-      <article class="prize-card ${round.winner ? 'is-done' : ''}">
-        <h3>${prize}</h3>
-        ${winnerHtml}
-        ${discardedHtml}
-        <button type="button" class="btn-primary" ${round.winner ? 'disabled' : ''} onclick="startPrizeDraw(${idx})">
-          ${btnLabel}
-        </button>
-      </article>
-    `;
-  }).join('');
-}
-
+document.getElementById('close-modal-btn').addEventListener('click', closePrizeModal);
+document.getElementById('spin-btn').addEventListener('click', spinActivePrize);
+document.getElementById('winners-list-btn').addEventListener('click', openWinnersModal);
+document.getElementById('close-winners-btn').addEventListener('click', closeWinnersModal);
 document.getElementById('reset-draw-btn').addEventListener('click', resetDrawOnly);
-render();
+
+document.getElementById('draw-modal').addEventListener('click', e => {
+  if (e.target.id === 'draw-modal') closePrizeModal();
+});
+
+document.getElementById('winners-modal').addEventListener('click', e => {
+  if (e.target.id === 'winners-modal') closeWinnersModal();
+});
+
+renderGrid();
